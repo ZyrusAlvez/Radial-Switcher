@@ -12,7 +12,10 @@ import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
-const BINDINGS = ['switch-applications', 'switch-applications-backward'];
+const BINDINGS = [
+    'switch-applications', 'switch-applications-backward',
+    'switch-windows', 'switch-windows-backward',
+];
 
 // Geometry, in logical pixels (multiplied by the UI scale factor at runtime).
 const OUTER_R = 200;
@@ -385,7 +388,7 @@ class RadialPopup extends St.Widget {
 
     show(backward, bindingName, mask) {
         this._modifierMask = primaryModifier(mask);
-        this._setMode(this._mode, true, backward || bindingName === 'switch-applications-backward');
+        this._setMode(this._mode, true, backward || bindingName.endsWith('-backward'));
 
         this._grab = Main.pushModal(this);
         this.visible = true;
@@ -478,10 +481,12 @@ class RadialPopup extends St.Widget {
 
         switch (action) {
         case Meta.KeyBindingAction.SWITCH_APPLICATIONS:
+        case Meta.KeyBindingAction.SWITCH_WINDOWS:
             this._select(this._selected + 1);
             this._showNow();
             return Clutter.EVENT_STOP;
         case Meta.KeyBindingAction.SWITCH_APPLICATIONS_BACKWARD:
+        case Meta.KeyBindingAction.SWITCH_WINDOWS_BACKWARD:
             this._select(this._selected - 1);
             this._showNow();
             return Clutter.EVENT_STOP;
