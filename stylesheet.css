@@ -1,14 +1,8 @@
 /* Centre hub */
-.radial-switcher-caption {
-  font-size: 7pt;
-  font-weight: bold;
-}
-
 .radial-switcher-name {
   color: #ffffff;
   font-size: 13pt;
   font-weight: bold;
-  margin-top: 2px;
 }
 
 .radial-switcher-title {

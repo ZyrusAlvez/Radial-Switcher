@@ -166,7 +166,7 @@ class RadialPopup extends St.Widget {
         if (!this._colors.dark)
             this.add_style_class_name('radial-switcher-light');
 
-        // Centre: caption, app name, window title.
+        // Centre: app name and window title.
         const innerW = HUB_R * 1.55 * s;
         const center = new St.BoxLayout({
             orientation: Clutter.Orientation.VERTICAL,
@@ -175,12 +175,6 @@ class RadialPopup extends St.Widget {
             x_expand: true,
             y_expand: true,
         });
-        const caption = new St.Label({
-            text: 'SWITCH TO',
-            style_class: 'radial-switcher-caption',
-            style: `color: ${this._colors.hex};`,
-            x_align: Clutter.ActorAlign.CENTER,
-        });
         this._nameLabel = new St.Label({style_class: 'radial-switcher-name', x_align: Clutter.ActorAlign.CENTER});
         this._titleLabel = new St.Label({style_class: 'radial-switcher-title', x_align: Clutter.ActorAlign.CENTER});
         for (const label of [this._nameLabel, this._titleLabel]) {
@@ -188,7 +182,6 @@ class RadialPopup extends St.Widget {
             label.style = `max-width: ${Math.round(innerW / s)}px;`;
         }
 
-        center.add_child(caption);
         center.add_child(this._nameLabel);
         center.add_child(this._titleLabel);
 
