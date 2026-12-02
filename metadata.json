@@ -1,0 +1,8 @@
+{
+  "uuid": "radial-switcher@zyrusalvez.github.io",
+  "name": "Radial Switcher",
+  "description": "Replaces Alt+Tab with a radial, ring-shaped app switcher. Toggle between running apps and pinned (dash) apps.",
+  "shell-version": ["48", "49", "50"],
+  "url": "https://github.com/ZyrusAlvez/radial-switcher",
+  "version": 1
+}
