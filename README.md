@@ -4,9 +4,8 @@ A GNOME Shell extension that replaces Alt+Tab with a ring-shaped app switcher.
 
 ![screenshot](docs/screenshot.png)
 
-- **APPS**: running apps in most-recently-used order (Alt+Tab lands on the previous app, like the stock switcher)
-- **PINNED**: your dash/dock favorites; apps that aren't running are dimmed and launch when picked
-- Blurred backdrop, highlight wedge in your GNOME accent color, app name and window title in the centre
+- Running apps in most-recently-used order (Alt+Tab lands on the previous app, like the stock switcher)
+- A wheel of separate wedges (icon, name and number in each); the selected wedge pops out in your GNOME accent colour, and the panels follow your light/dark setting. Light background blur behind it
 
 Works on GNOME Shell 48–50 (Wayland and X11).
 
@@ -17,9 +16,8 @@ While holding **Alt**:
 | Key / action | Does |
 |---|---|
 | `Tab` / `Shift+Tab` | next / previous app |
-| `←` `→`, mouse wheel | next / previous app |
-| `` ` `` , `↑` `↓`, click `‹ APPS │ PINNED ›` | switch between APPS and PINNED |
-| `1`–`9` | jump to that slot and switch |
+| arrow keys, `` ` ``, mouse wheel | next / previous app |
+| `1`–`9` | jump to the wedge with that number and switch |
 | `Q` | quit the selected app |
 | move mouse over a wedge | select it |
 | click a wedge | switch to it |

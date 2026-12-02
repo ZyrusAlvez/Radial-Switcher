@@ -1,5 +1,6 @@
 // Radial Switcher — a ring-shaped Alt+Tab replacement for GNOME Shell.
 
+import Cairo from 'cairo';
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
@@ -18,26 +19,21 @@ const BINDINGS = [
 ];
 
 // Geometry, in logical pixels (multiplied by the UI scale factor at runtime).
-const OUTER_R = 200;
-const INNER_R = 100;
-const BULGE = 18; // how far the selected wedge sticks out past the ring
-const ICON_SIZE = 40;
-const SLOT_W = 72;
+const OUTER_R = 210; // outer edge of the wedges
+const INNER_R = 92; // inner edge of the wedges
+const HUB_R = 80; // centre disc
+const GAP = 5; // even gap between wedges
+const POP = 10; // how far the selected wedge moves outward
+const MARGIN = 30; // room around the ring for the pop and the shadow
+const ICON_SIZE = 32;
+const SLOT_MAX_W = 104;
+
+const BLUR_RADIUS = 12; // was 40: just enough to soften the desktop
+const BLUR_BRIGHTNESS = 0.88; // 1 = no darkening
 
 const POPUP_DELAY = 120; // ms; quick Alt+Tab taps never show the ring
 const FADE_TIME = 120;
 const MOUSE_SLOP = 6; // px the pointer must move before hover selection kicks in
-
-const MODE_APPS = 'apps';
-const MODE_PINNED = 'pinned';
-
-const ACCENTS = {
-    blue: '#3584e4', teal: '#2190a4', green: '#3a944a', yellow: '#c88800',
-    orange: '#ed5b00', red: '#e62d42', pink: '#d56199', purple: '#9141ac',
-    slate: '#6f8396',
-};
-
-let lastMode = MODE_APPS;
 
 function primaryModifier(mask) {
     if (mask === 0)
@@ -54,15 +50,28 @@ function mod(a, b) {
     return ((a % b) + b) % b;
 }
 
-function accentRGB() {
+// GNOME's accent colours (org.gnome.desktop.interface accent-color).
+const ACCENTS = {
+    blue: '#3584e4', teal: '#2190a4', green: '#3a944a', yellow: '#c88800',
+    orange: '#ed5b00', red: '#e62d42', pink: '#d56199', purple: '#9141ac',
+    slate: '#6f8396',
+};
+
+function systemColors() {
     let hex = ACCENTS.blue;
+    let dark = true;
     try {
         const settings = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
         if (settings.settings_schema.has_key('accent-color'))
             hex = ACCENTS[settings.get_string('accent-color')] ?? hex;
+        dark = settings.get_string('color-scheme') !== 'prefer-light';
     } catch {}
     const n = parseInt(hex.slice(1), 16);
-    return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
+    return {
+        hex,
+        dark,
+        accent: [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255],
+    };
 }
 
 function runningItems() {
@@ -91,14 +100,6 @@ function runningItems() {
     return items;
 }
 
-function pinnedItems() {
-    const appSystem = Shell.AppSystem.get_default();
-    return global.settings.get_strv('favorite-apps')
-        .map(id => appSystem.lookup_app(id))
-        .filter(app => app)
-        .map(app => ({app, windows: app.get_windows()}));
-}
-
 const RadialPopup = GObject.registerClass(
 class RadialPopup extends St.Widget {
     _init() {
@@ -111,8 +112,7 @@ class RadialPopup extends St.Widget {
         Main.uiGroup.add_child(this);
 
         this._scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
-        this._accent = accentRGB();
-        this._mode = lastMode;
+        this._colors = systemColors();
         this._items = [];
         this._selected = 0;
         this._slots = [];
@@ -134,19 +134,18 @@ class RadialPopup extends St.Widget {
         const s = this._scale;
         const monitor = Main.layoutManager.currentMonitor ?? Main.layoutManager.primaryMonitor;
 
-        // Full-screen dim + blur of everything behind the ring.
-        this._backdrop = new St.Widget({
-            style_class: 'radial-switcher-backdrop',
+        // Light full-screen blur behind the ring (no colour tint).
+        const backdrop = new St.Widget({
             x: monitor.x, y: monitor.y, width: monitor.width, height: monitor.height,
         });
-        this._backdrop.add_effect(new Shell.BlurEffect({
+        backdrop.add_effect(new Shell.BlurEffect({
             mode: Shell.BlurMode.BACKGROUND,
-            radius: 40 * s,
-            brightness: 0.75,
+            radius: BLUR_RADIUS * s,
+            brightness: BLUR_BRIGHTNESS,
         }));
-        this.add_child(this._backdrop);
+        this.add_child(backdrop);
 
-        this._size = 2 * (OUTER_R + BULGE) * s;
+        this._size = 2 * (OUTER_R + MARGIN) * s;
         this._cx = monitor.x + monitor.width / 2;
         this._cy = monitor.y + monitor.height / 2;
 
@@ -164,15 +163,23 @@ class RadialPopup extends St.Widget {
 
         this._slotLayer = new St.Widget({width: this._size, height: this._size});
         this._ring.add_child(this._slotLayer);
+        if (!this._colors.dark)
+            this.add_style_class_name('radial-switcher-light');
 
-        // Centre: app name, window title, APPS | PINNED toggle.
-        const innerW = INNER_R * 1.6 * s;
+        // Centre: caption, app name, window title.
+        const innerW = HUB_R * 1.55 * s;
         const center = new St.BoxLayout({
             orientation: Clutter.Orientation.VERTICAL,
             x_align: Clutter.ActorAlign.CENTER,
             y_align: Clutter.ActorAlign.CENTER,
             x_expand: true,
             y_expand: true,
+        });
+        const caption = new St.Label({
+            text: 'SWITCH TO',
+            style_class: 'radial-switcher-caption',
+            style: `color: ${this._colors.hex};`,
+            x_align: Clutter.ActorAlign.CENTER,
         });
         this._nameLabel = new St.Label({style_class: 'radial-switcher-name', x_align: Clutter.ActorAlign.CENTER});
         this._titleLabel = new St.Label({style_class: 'radial-switcher-title', x_align: Clutter.ActorAlign.CENTER});
@@ -181,18 +188,9 @@ class RadialPopup extends St.Widget {
             label.style = `max-width: ${Math.round(innerW / s)}px;`;
         }
 
-        const toggle = new St.BoxLayout({style_class: 'radial-switcher-toggle', x_align: Clutter.ActorAlign.CENTER});
-        this._prevArrow = new St.Label({text: '‹', style_class: 'radial-switcher-arrow', reactive: true, track_hover: true});
-        this._appsTab = new St.Label({text: 'APPS', style_class: 'radial-switcher-tab', reactive: true, track_hover: true});
-        const sep = new St.Label({text: '|', style_class: 'radial-switcher-sep'});
-        this._pinnedTab = new St.Label({text: 'PINNED', style_class: 'radial-switcher-tab', reactive: true, track_hover: true});
-        this._nextArrow = new St.Label({text: '›', style_class: 'radial-switcher-arrow', reactive: true, track_hover: true});
-        for (const a of [this._prevArrow, this._appsTab, sep, this._pinnedTab, this._nextArrow])
-            toggle.add_child(a);
-
+        center.add_child(caption);
         center.add_child(this._nameLabel);
         center.add_child(this._titleLabel);
-        center.add_child(toggle);
 
         const centerBin = new St.Bin({
             child: center,
@@ -205,7 +203,7 @@ class RadialPopup extends St.Widget {
     // ---- items & selection -------------------------------------------------
 
     _loadItems() {
-        this._items = this._mode === MODE_APPS ? runningItems() : pinnedItems();
+        this._items = runningItems();
     }
 
     _rebuildSlots() {
@@ -214,37 +212,61 @@ class RadialPopup extends St.Widget {
 
         const s = this._scale;
         const n = this._items.length;
-        const r = ((OUTER_R + INNER_R) / 2 + 6) * s;
         const half = this._size / 2;
-        const slotW = SLOT_W * s;
+        const rMid = (INNER_R + OUTER_R) / 2 + 4;
+        const arc = (2 * Math.PI * rMid) / Math.max(n, 1);
+        const slotW = Math.min(SLOT_MAX_W, arc * 0.8);
+        const iconSize = Math.round(Math.max(16, Math.min(ICON_SIZE, arc * 0.42)));
+        const step = (2 * Math.PI) / Math.max(n, 1);
 
         this._items.forEach((item, i) => {
-            const slot = new St.BoxLayout({
+            const a = this._angleFor(i);
+
+            const box = new St.BoxLayout({
                 orientation: Clutter.Orientation.VERTICAL,
                 style_class: 'radial-switcher-slot',
-                width: slotW,
+                width: slotW * s,
             });
-            const icon = new St.Icon({
+            box.add_child(new St.Icon({
                 gicon: item.app.get_icon(),
-                icon_size: ICON_SIZE,
+                icon_size: iconSize,
                 x_align: Clutter.ActorAlign.CENTER,
-            });
-            const label = new St.Label({style_class: 'radial-switcher-index', x_align: Clutter.ActorAlign.CENTER});
-            label.clutter_text.set_markup(`${i + 1}<span alpha="45%">/${n}</span>`);
-            slot.add_child(icon);
-            slot.add_child(label);
+            }));
+            if (slotW >= 48) {
+                const label = new St.Label({
+                    text: item.app.get_name(),
+                    style_class: 'radial-switcher-slot-label',
+                    x_align: Clutter.ActorAlign.CENTER,
+                });
+                label.clutter_text.ellipsize = Pango.EllipsizeMode.END;
+                box.add_child(label);
+            }
+            this._slotLayer.add_child(box);
+            const [, natH] = box.get_preferred_height(slotW * s);
+            box.set_position(
+                Math.round(half + rMid * s * Math.cos(a) - (slotW * s) / 2),
+                Math.round(half + rMid * s * Math.sin(a) - natH / 2));
 
-            if (item.windows.length === 0)
-                slot.opacity = 110; // pinned but not running
+            // Small number in the wedge's outer corner (1-9 jump straight to it).
+            let badge = null;
+            if (i < 9 && n > 1) {
+                badge = new St.Label({text: `${i + 1}`, style_class: 'radial-switcher-badge'});
+                this._slotLayer.add_child(badge);
+                const ba = a + Math.min(step, Math.PI) * 0.3;
+                const br = (OUTER_R - 16) * s;
+                const [, bw] = badge.get_preferred_width(-1);
+                const [, bh] = badge.get_preferred_height(-1);
+                badge.set_position(
+                    Math.round(half + br * Math.cos(ba) - bw / 2),
+                    Math.round(half + br * Math.sin(ba) - bh / 2));
+            }
 
-            this._slotLayer.add_child(slot);
-            const [, natH] = slot.get_preferred_height(slotW);
-            const a = this._angleFor(i);
-            slot.set_position(
-                Math.round(half + r * Math.cos(a) - slotW / 2),
-                Math.round(half + r * Math.sin(a) - natH / 2));
-            slot.set_pivot_point(0.5, 0.5);
-            this._slots.push(slot);
+            if (item.windows.length === 0) {
+                box.opacity = 120; // running, but no open windows
+                if (badge)
+                    badge.opacity = 120;
+            }
+            this._slots.push({box, badge});
         });
     }
 
@@ -257,14 +279,25 @@ class RadialPopup extends St.Widget {
         const n = this._items.length;
         this._selected = n ? mod(i, n) : 0;
 
-        this._slots.forEach((slot, idx) => {
+        // The selected wedge's contents move out with it.
+        const pop = n > 1 ? POP * this._scale : 0;
+        this._slots.forEach(({box, badge}, idx) => {
             const on = idx === this._selected;
-            slot.ease({
-                scale_x: on ? 1.15 : 1,
-                scale_y: on ? 1.15 : 1,
-                duration: 100,
-                mode: Clutter.AnimationMode.EASE_OUT_QUAD,
-            });
+            const a = this._angleFor(idx);
+            for (const actor of [box, badge]) {
+                if (!actor)
+                    continue;
+                if (on)
+                    actor.add_style_pseudo_class('checked');
+                else
+                    actor.remove_style_pseudo_class('checked');
+                actor.ease({
+                    translation_x: on ? pop * Math.cos(a) : 0,
+                    translation_y: on ? pop * Math.sin(a) : 0,
+                    duration: 110,
+                    mode: Clutter.AnimationMode.EASE_OUT_QUAD,
+                });
+            }
         });
 
         const item = this._items[this._selected];
@@ -272,40 +305,22 @@ class RadialPopup extends St.Widget {
             this._nameLabel.text = item.app.get_name();
             this._titleLabel.text = item.windows[0]?.get_title() ?? 'Not running';
         } else {
-            this._nameLabel.text = this._mode === MODE_APPS ? 'No open apps' : 'No pinned apps';
+            this._nameLabel.text = 'No open apps';
             this._titleLabel.text = '';
         }
         this._ringArea.queue_repaint();
     }
 
-    _setMode(mode, initial = false, backward = false) {
-        this._mode = mode;
-        lastMode = mode;
+    _populate(backward) {
         this._loadItems();
         this._rebuildSlots();
 
-        this._appsTab.remove_style_pseudo_class('checked');
-        this._pinnedTab.remove_style_pseudo_class('checked');
-        (mode === MODE_APPS ? this._appsTab : this._pinnedTab).add_style_pseudo_class('checked');
-
+        // Like stock Alt+Tab: start on the previously used app.
         const n = this._items.length;
-        if (mode === MODE_APPS) {
-            // Like stock Alt+Tab: start on the previously used app.
-            if (n <= 1)
-                this._select(0);
-            else if (initial && backward)
-                this._select(n - 1);
-            else
-                this._select(initial ? 1 : 0);
-        } else {
-            const focused = Shell.WindowTracker.get_default().focus_app;
-            const idx = this._items.findIndex(it => it.app === focused);
-            this._select(idx >= 0 ? idx : 0);
-        }
-    }
-
-    _toggleMode() {
-        this._setMode(this._mode === MODE_APPS ? MODE_PINNED : MODE_APPS);
+        if (n <= 1)
+            this._select(0);
+        else
+            this._select(backward ? n - 1 : 1);
     }
 
     _queueRefresh() {
@@ -327,68 +342,94 @@ class RadialPopup extends St.Widget {
     _repaint(area) {
         const cr = area.get_context();
         const [w] = area.get_surface_size();
-        const k = w / (2 * (OUTER_R + BULGE)); // logical -> surface units
+        const k = w / (2 * (OUTER_R + MARGIN)); // logical -> surface units
         const c = w / 2;
         const outer = OUTER_R * k;
         const inner = INNER_R * k;
+        const hub = HUB_R * k;
         const n = this._items.length;
         const step = (2 * Math.PI) / Math.max(n, 1);
-        const [ar, ag, ab] = this._accent;
+        const [ar, ag, ab] = this._colors.accent;
+        const dark = this._colors.dark;
+        const panel = dark ? [0.11, 0.12, 0.14, 0.93] : [0.97, 0.97, 0.98, 0.94];
+        const edge = dark ? [1, 1, 1, 0.08] : [0, 0, 0, 0.10];
 
-        // Ring body
-        cr.arc(c, c, outer, 0, 2 * Math.PI);
-        cr.setSourceRGBA(0.10, 0.10, 0.11, 0.92);
-        cr.fillPreserve();
-        cr.setSourceRGBA(1, 1, 1, 0.08);
-        cr.setLineWidth(1.5 * k);
-        cr.stroke();
+        // Soft shadow under the whole wheel
+        const shadow = new Cairo.RadialGradient(c, c + 6 * k, outer - 10 * k, c, c + 6 * k, outer + MARGIN * k);
+        shadow.addColorStopRGBA(0, 0, 0, 0, dark ? 0.45 : 0.22);
+        shadow.addColorStopRGBA(1, 0, 0, 0, 0);
+        cr.arc(c, c + 6 * k, outer + MARGIN * k, 0, 2 * Math.PI);
+        cr.setSource(shadow);
+        cr.fill();
 
-        // Segment dividers
-        if (n > 1) {
-            cr.setSourceRGBA(1, 1, 1, 0.06);
-            cr.setLineWidth(1 * k);
-            for (let i = 0; i < n; i++) {
-                const a = this._angleFor(i) + step / 2;
-                cr.moveTo(c + inner * Math.cos(a), c + inner * Math.sin(a));
-                cr.lineTo(c + outer * Math.cos(a), c + outer * Math.sin(a));
+        cr.setLineWidth(1 * k);
+
+        // Wedges (the selected one is drawn last, on top)
+        const order = [...Array(n).keys()].filter(i => i !== this._selected);
+        if (n > 0)
+            order.push(this._selected);
+        for (const i of order) {
+            const a = this._angleFor(i);
+            const on = i === this._selected;
+            const pop = on && n > 1 ? POP * k : 0;
+            const cx = c + pop * Math.cos(a);
+            const cy = c + pop * Math.sin(a);
+            this._wedge(cr, cx, cy, inner, outer, a - step / 2, a + step / 2, n > 1 ? GAP * k : 0);
+            if (on) {
+                cr.setSourceRGBA(ar, ag, ab, 0.88);
+                cr.fillPreserve();
+                cr.setSourceRGBA(ar, ag, ab, 0.30); // glow
+                cr.setLineWidth(6 * k);
+                cr.strokePreserve();
+                cr.setSourceRGBA(Math.min(1, ar + 0.25), Math.min(1, ag + 0.25), Math.min(1, ab + 0.25), 1);
+                cr.setLineWidth(1.5 * k);
+                cr.stroke();
+                cr.setLineWidth(1 * k);
+            } else {
+                cr.setSourceRGBA(...panel);
+                cr.fillPreserve();
+                cr.setSourceRGBA(...edge);
                 cr.stroke();
             }
         }
 
-        // Selected wedge, bulging past the ring
-        if (n > 0) {
-            const a = this._angleFor(this._selected);
-            const span = Math.min(step, Math.PI / 3); // keep the wedge slim with few apps
-            const a0 = a - span / 2;
-            const a1 = a + span / 2;
-            cr.newPath();
-            cr.arc(c, c, outer + BULGE * k, a0, a1);
-            cr.arcNegative(c, c, inner, a1, a0);
-            cr.closePath();
-            cr.setSourceRGBA(ar, ag, ab, 0.55);
-            cr.fillPreserve();
-            cr.setSourceRGBA(ar, ag, ab, 0.9);
-            cr.setLineWidth(1.5 * k);
-            cr.stroke();
-        }
-
-        // Inner hub
+        // Centre hub with a double outline
         cr.newPath();
-        cr.arc(c, c, inner, 0, 2 * Math.PI);
-        cr.setSourceRGBA(0.07, 0.07, 0.08, 0.97);
+        cr.arc(c, c, hub, 0, 2 * Math.PI);
+        cr.setSourceRGBA(...panel);
         cr.fillPreserve();
-        cr.setSourceRGBA(1, 1, 1, 0.08);
-        cr.setLineWidth(1.5 * k);
+        cr.setSourceRGBA(...edge);
+        cr.stroke();
+        cr.arc(c, c, hub - 7 * k, 0, 2 * Math.PI);
+        cr.setSourceRGBA(edge[0], edge[1], edge[2], edge[3] * 0.8);
         cr.stroke();
 
         cr.$dispose();
+    }
+
+    // Annular sector from angle a0 to a1, with its sides pulled in so that
+    // neighbouring wedges are separated by an even gap of width `gap`.
+    _wedge(cr, cx, cy, r0, r1, a0, a1, gap) {
+        cr.newPath();
+        if (gap === 0) {
+            cr.arc(cx, cy, r1, 0, 2 * Math.PI);
+            cr.newSubPath();
+            cr.arcNegative(cx, cy, r0, 2 * Math.PI, 0);
+            cr.closePath();
+            return;
+        }
+        const d1 = gap / 2 / r1;
+        const d0 = gap / 2 / r0;
+        cr.arc(cx, cy, r1, a0 + d1, a1 - d1);
+        cr.arcNegative(cx, cy, r0, a1 - d0, a0 + d0);
+        cr.closePath();
     }
 
     // ---- show / finish -----------------------------------------------------
 
     show(backward, bindingName, mask) {
         this._modifierMask = primaryModifier(mask);
-        this._setMode(this._mode, true, backward || bindingName.endsWith('-backward'));
+        this._populate(backward || bindingName.endsWith('-backward'));
 
         this._grab = Main.pushModal(this);
         this.visible = true;
@@ -419,7 +460,7 @@ class RadialPopup extends St.Widget {
             return;
         Main.osdWindowManager.hideAll();
         this._ring.set_pivot_point(0.5, 0.5);
-        this._ring.scale_x = this._ring.scale_y = 0.92;
+        this._ring.scale_x = this._ring.scale_y = 0.96;
         this.opacity = 255;
         this._ring.ease({
             scale_x: 1, scale_y: 1,
@@ -490,26 +531,27 @@ class RadialPopup extends St.Widget {
             this._select(this._selected - 1);
             this._showNow();
             return Clutter.EVENT_STOP;
-        case Meta.KeyBindingAction.SWITCH_GROUP: // Alt+` toggles APPS / PINNED
+        case Meta.KeyBindingAction.SWITCH_GROUP:
+            this._select(this._selected + 1);
+            this._showNow();
+            return Clutter.EVENT_STOP;
         case Meta.KeyBindingAction.SWITCH_GROUP_BACKWARD:
-            this._toggleMode();
+            this._select(this._selected - 1);
             this._showNow();
             return Clutter.EVENT_STOP;
         }
 
         switch (keysym) {
         case Clutter.KEY_Right:
+        case Clutter.KEY_Down:
         case Clutter.KEY_Tab:
+        case Clutter.KEY_grave:
             this._select(this._selected + 1);
             break;
         case Clutter.KEY_Left:
+        case Clutter.KEY_Up:
         case Clutter.KEY_ISO_Left_Tab:
             this._select(this._selected - 1);
-            break;
-        case Clutter.KEY_Up:
-        case Clutter.KEY_Down:
-        case Clutter.KEY_grave:
-            this._toggleMode();
             break;
         case Clutter.KEY_q:
         case Clutter.KEY_Q: {
@@ -558,7 +600,7 @@ class RadialPopup extends St.Widget {
         const dist = Math.hypot(dx, dy) / this._scale;
         if (dist < INNER_R)
             return {zone: 'center'};
-        if (dist > OUTER_R + BULGE)
+        if (dist > OUTER_R + POP)
             return {zone: 'outside'};
         const n = this._items.length;
         if (n === 0)
@@ -587,19 +629,9 @@ class RadialPopup extends St.Widget {
 
         if (hit.zone === 'outside') {
             this._close();
-        } else if (hit.zone === 'ring') {
-            if (hit.index >= 0) {
-                this._select(hit.index);
-                this._finish();
-            }
-        } else {
-            const actor = global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, x, y);
-            if (actor === this._appsTab)
-                this._setMode(MODE_APPS);
-            else if (actor === this._pinnedTab)
-                this._setMode(MODE_PINNED);
-            else if (actor === this._prevArrow || actor === this._nextArrow)
-                this._toggleMode();
+        } else if (hit.zone === 'ring' && hit.index >= 0) {
+            this._select(hit.index);
+            this._finish();
         }
         return Clutter.EVENT_STOP;
     }
